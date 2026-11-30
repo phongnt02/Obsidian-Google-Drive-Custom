@@ -153,3 +153,23 @@ describe('ObsidianGoogleDrive sync lifecycle', () => {
 		expect(plugin.syncing).toBe(false);
 	});
 });
+
+describe('initSync', () => {
+	it('registers commands, ribbon and events only once', () => {
+		const plugin = createPlugin();
+		Object.assign(plugin, {
+			addRibbonIcon: vi.fn(() => ({})),
+			addCommand: vi.fn(),
+			registerEvent: vi.fn(),
+		});
+		Object.assign(plugin.app, {
+			workspace: { on: vi.fn(), onLayoutReady: vi.fn() },
+		});
+
+		plugin.initSync();
+		plugin.initSync();
+
+		expect(plugin.addRibbonIcon).toHaveBeenCalledOnce();
+		expect(plugin.app.workspace.onLayoutReady).toHaveBeenCalledOnce();
+	});
+});

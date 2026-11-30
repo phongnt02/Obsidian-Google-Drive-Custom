@@ -31,7 +31,7 @@ export const endSync = async (
 ) => {
 	const syncedAt = Date.now();
 	if (retainConfigChanges) {
-		const configFilesToSync = await t.drive.getConfigFilesToSync();
+		const configFilesToSync = await t.drive.getConfigFilesToSync(false);
 
 		await Promise.all(
 			configFilesToSync.map(async (file) =>

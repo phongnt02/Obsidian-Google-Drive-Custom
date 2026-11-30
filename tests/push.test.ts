@@ -162,6 +162,7 @@ describe('push', () => {
 				},
 				lastSyncedAt: 0,
 				changesToken: 'changes',
+				hiddenFileMtimes: {},
 			},
 			drive,
 			startSync: vi.fn(async () => syncNotice),

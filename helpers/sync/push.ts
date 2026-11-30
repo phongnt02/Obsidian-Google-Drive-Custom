@@ -5,7 +5,13 @@ import {
 	getSyncMessage,
 } from '../drive/client';
 import { DriveError } from '../drive/types';
-import { fileNameFromPath, splitPath, unSplitPath, foldersToBatches } from '../drive/utils';
+import {
+	fileNameFromPath,
+	splitPath,
+	unSplitPath,
+	foldersToBatches,
+	isSyncedHiddenPath,
+} from '../drive/utils';
 import { pull } from './pull';
 import { ConfirmPushModal, ConfirmUndoModal } from '../modals';
 import { checkConnection } from '../drive/client';
@@ -85,6 +91,7 @@ export const push = async (
 			const uniqueIds = [...new Set(idsToDelete as string[])];
 			await t.drive.batchDelete(uniqueIds);
 			uniqueIds.forEach((id) => delete t.settings.driveIdToPath[id]);
+			deletes.forEach(([path]) => delete t.settings.hiddenFileMtimes[path]);
 		}
 
 		syncNotice.setMessage('Syncing (33%)');
@@ -219,12 +226,24 @@ export const push = async (
 
 		await batchAsync(
 			configFilesToSync.map((path) => async () => {
+				// Stat before reading: if the file changes mid-upload, the recorded
+				// mtime stays older and the next push uploads it again.
+				const hiddenStat = isSyncedHiddenPath(path, vault.configDir)
+					? await adapter.stat(path)
+					: null;
+				const recordSyncedMtime = () => {
+					if (hiddenStat) {
+						t.settings.hiddenFileMtimes[path] = hiddenStat.mtime;
+					}
+				};
+
 				if (pathsToIds[path]) {
 					await t.drive.updateFile(
 						pathsToIds[path],
 						new Blob([await adapter.readBinary(path)]),
 						{ modifiedTime: new Date().toISOString() },
 					);
+					recordSyncedMtime();
 					return;
 				}
 
@@ -240,6 +259,7 @@ export const push = async (
 
 				t.settings.driveIdToPath[id] = path;
 				pathsToIds[path] = id;
+				recordSyncedMtime();
 			}),
 		);
 

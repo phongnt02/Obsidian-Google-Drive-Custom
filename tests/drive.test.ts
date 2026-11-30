@@ -9,7 +9,14 @@ vi.mock('obsidian', () => ({
 	TFolder: class {},
 }));
 
-import { getDriveClient, splitPath, unSplitPath } from '../helpers/drive/client';
+import {
+	getDriveClient,
+	isHiddenPath,
+	parseFolderList,
+	splitPath,
+	unSplitPath,
+} from '../helpers/drive/client';
+import { validateHiddenFolder } from '../helpers/drive/utils';
 
 const createPlugin = () =>
 	({
@@ -171,5 +178,95 @@ describe('Drive root folder persistence', () => {
 
 		expect(requestUrl).toHaveBeenCalledOnce();
 		expect(plugin.saveSettings).toHaveBeenCalledOnce();
+	});
+});
+
+describe('hidden folders', () => {
+	it('detects dot-segments anywhere in the path', () => {
+		expect(isHiddenPath('.claude/a.md')).toBe(true);
+		expect(isHiddenPath('notes/.assets/a.png')).toBe(true);
+		expect(isHiddenPath('notes/a.md')).toBe(false);
+	});
+
+	it('parses a comma-separated folder list', () => {
+		expect(parseFolderList(' .claude/, , notes/.assets ,.claude')).toEqual([
+			'.claude',
+			'notes/.assets',
+		]);
+	});
+
+	it.each([
+		['.claude', undefined],
+		['notes/.assets', undefined],
+		['notes', 'dot-folder'],
+		['.claude\\agents', 'forward slashes'],
+		['C:/Users/x/.claude', 'forward slashes'],
+		['../.claude', 'inside the vault'],
+		['cfg/plugins', 'already synced'],
+	])('validates %s', (folder, expected) => {
+		const error = validateHiddenFolder(folder, 'cfg');
+		if (expected) expect(error).toContain(expected);
+		else expect(error).toBeUndefined();
+	});
+
+	const createHiddenPlugin = (
+		syncedHiddenFolders: string,
+		hiddenFileMtimes: Record<string, number>,
+	) => {
+		const files: Record<string, { files: string[]; folders: string[] }> = {
+			cfg: { files: [], folders: [] },
+			'cfg/plugins': { files: [], folders: [] },
+			'.claude': { files: ['.claude/old.md', '.claude/new.md'], folders: ['.claude/sub'] },
+			'.claude/sub': { files: ['.claude/sub/changed.md'], folders: [] },
+		};
+		const mtimes: Record<string, number> = {
+			'.claude/old.md': 50,
+			'.claude/new.md': 50,
+			'.claude/sub/changed.md': 200,
+		};
+		return {
+			app: {
+				vault: {
+					configDir: 'cfg',
+					adapter: {
+						list: vi.fn(async (path: string) => files[path]),
+						exists: vi.fn(async (path: string) => path in files),
+						stat: vi.fn(async (path: string) => ({ mtime: mtimes[path] })),
+					},
+				},
+			},
+			settings: { lastSyncedAt: 0, syncedHiddenFolders, hiddenFileMtimes },
+		};
+	};
+
+	it('includes never-synced hidden files and ones edited since their last sync', async () => {
+		const plugin = createHiddenPlugin('.claude, .missing', {
+			'.claude/old.md': 50,
+			'.claude/sub/changed.md': 100,
+		});
+
+		const result = await getDriveClient(plugin as never).getConfigFilesToSync();
+
+		expect(result.sort()).toEqual(['.claude/new.md', '.claude/sub/changed.md']);
+	});
+
+	it('lists each file once when folder entries overlap', async () => {
+		const plugin = createHiddenPlugin('.claude, .claude/sub', {});
+
+		const result = await getDriveClient(plugin as never).getConfigFilesToSync();
+
+		expect(result.sort()).toEqual([
+			'.claude/new.md',
+			'.claude/old.md',
+			'.claude/sub/changed.md',
+		]);
+	});
+
+	it('skips hidden files when includeHidden is false (endSync)', async () => {
+		const plugin = createHiddenPlugin('.claude', {});
+
+		const result = await getDriveClient(plugin as never).getConfigFilesToSync(false);
+
+		expect(result).toEqual([]);
 	});
 });

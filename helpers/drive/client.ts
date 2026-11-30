@@ -3,11 +3,11 @@ import { getDriveAgent } from './requests';
 import { requestUrl, TAbstractFile, TFolder } from 'obsidian';
 import { DriveError, type Change, type FileMetadata, type QueryMatch } from './types';
 import { escapeQueryValue, buildQuery } from './query';
-import { splitPath, unSplitPath, fileNameFromPath } from './utils';
+import { splitPath, unSplitPath, fileNameFromPath, parseFolderList } from './utils';
 
 export { type FileMetadata, type QueryMatch, type Change, DriveError } from './types';
 export { folderMimeType } from './types';
-export { splitPath, unSplitPath, fileNameFromPath, foldersToBatches, batchAsync } from './utils';
+export { splitPath, unSplitPath, fileNameFromPath, foldersToBatches, batchAsync, isHiddenPath, parseFolderList } from './utils';
 export { escapeQueryValue, buildQuery } from './query';
 
 export const getSyncMessage = (
@@ -494,7 +494,11 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 		await Promise.all(files.map((file) => t.deleteFile(file)));
 	};
 
-	const getConfigFilesToSync = async () => {
+	/**
+	 * @param includeHidden false for endSync: hidden-folder files track their own
+	 * per-file mtimes, so they must not be re-stamped there.
+	 */
+	const getConfigFilesToSync = async (includeHidden = true) => {
 		const configFilesToSync: string[] = [];
 		const { vault } = t.app;
 		const { adapter } = vault;
@@ -542,7 +546,51 @@ export const getDriveClient = (t: ObsidianGoogleDrive) => {
 				),
 		);
 
+		if (includeHidden) {
+			configFilesToSync.push(...(await getHiddenFilesToSync()));
+		}
+
 		return configFilesToSync;
+	};
+
+	const listFilesRecursively = async (folder: string): Promise<string[]> => {
+		const { adapter } = t.app.vault;
+		const { files, folders } = await adapter.list(folder);
+		const nested = await Promise.all(folders.map(listFilesRecursively));
+		return [...files, ...nested.flat()];
+	};
+
+	const getHiddenFilesToSync = async () => {
+		const { vault } = t.app;
+		const { adapter } = vault;
+		const syncedMtimes = t.settings.hiddenFileMtimes;
+
+		const folders = parseFolderList(t.settings.syncedHiddenFolders).filter(
+			// The config dir already has its own whitelist/blacklist rules above.
+			(folder) =>
+				folder !== vault.configDir &&
+				!folder.startsWith(vault.configDir + '/'),
+		);
+
+		// A Set because overlapping entries (".claude, .claude/agents") list the same files.
+		const result = new Set<string>();
+		for (const folder of folders) {
+			if (!(await adapter.exists(folder))) continue;
+
+			const files = await listFilesRecursively(folder);
+			await Promise.all(
+				files.map(async (path) => {
+					const syncedMtime = syncedMtimes[path];
+					if (syncedMtime === undefined) {
+						result.add(path);
+						return;
+					}
+					const stat = await adapter.stat(path);
+					if ((stat?.mtime || 0) > syncedMtime) result.add(path);
+				}),
+			);
+		}
+		return [...result];
 	};
 
 	return {

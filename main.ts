@@ -1,4 +1,5 @@
-﻿import { checkConnection, getDriveClient } from './helpers/drive/client';
+﻿import { checkConnection, getDriveClient, parseFolderList } from './helpers/drive/client';
+import { validateHiddenFolder } from './helpers/drive/utils';
 import { refreshAccessToken } from './helpers/drive/requests';
 import { pull } from './helpers/sync/pull';
 import { push } from './helpers/sync/push';
@@ -42,10 +43,9 @@ export default class ObsidianGoogleDrive extends Plugin {
 	ribbonIcon!: HTMLElement;
 	syncing!: boolean;
 	autoPushTimer?: number;
+	private syncInitialized = false;
 
 	async onload() {
-		const { vault } = this.app;
-
 		await this.loadSettings();
 
 		this.addSettingTab(new SettingsTab(this.app, this));
@@ -57,6 +57,20 @@ export default class ObsidianGoogleDrive extends Plugin {
 			);
 			return;
 		}
+
+		this.initSync();
+	}
+
+	/**
+	 * Registers commands, ribbon and vault events. Called from onload, or from the
+	 * settings tab once a refresh token is first added, so it must only run once:
+	 * Obsidian has no API to unregister commands or ribbon icons before unload.
+	 */
+	initSync() {
+		if (this.syncInitialized) return;
+		this.syncInitialized = true;
+
+		const { vault } = this.app;
 
 		this.ribbonIcon = this.addRibbonIcon(
 			'refresh-cw',
@@ -311,6 +325,7 @@ class SettingsTab extends PluginSettingTab {
 							items: [
 								'Select "External" user type',
 								'Add your email as test user',
+								'Audience → "Publish app" (In production), otherwise Google expires your login after 7 days',
 							],
 						},
 						{
@@ -339,6 +354,7 @@ class SettingsTab extends PluginSettingTab {
 					[
 						'OAuth type must be "Desktop app"',
 						'Add your email as test user',
+						'Publish the app to "In production", then log in again',
 						'Backup vault before first sync',
 					].forEach((note) => {
 						warningEl.createEl('p', { text: `⚠️ ${note}` });
@@ -402,25 +418,31 @@ class SettingsTab extends PluginSettingTab {
 
 									try {
 										btn.setButtonText('Authorizing...').setDisabled(true);
-										const code = await startOAuthFlow(this.plugin.settings.clientId);
+										const { code, codeVerifier } = await startOAuthFlow(
+											this.plugin.settings.clientId,
+										);
 										const tokens = await exchangeCodeForTokens(
 											this.plugin.settings.clientId,
 											this.plugin.settings.clientSecret,
 											code,
+											codeVerifier,
 										);
 
 										if (tokens?.refresh_token) {
 											this.plugin.settings.refreshToken = tokens.refresh_token;
+											this.plugin.accessToken = {
+												token: tokens.access_token,
+												expiresAt: Date.now() + tokens.expires_in * 1000,
+											};
 											await this.plugin.saveSettings();
 											new Notice('Login successful! Refresh token saved.');
 
 											const changesToken =
 												await this.plugin.drive.getChangesStartToken();
-											if (changesToken) {
-												this.plugin.settings.changesToken = changesToken;
-												await this.plugin.saveSettings();
-											}
+											this.plugin.settings.changesToken = changesToken;
+											await this.plugin.saveSettings();
 
+											this.plugin.initSync();
 											this.display();
 										} else {
 											new Notice('Failed to get refresh token. Please try again.');
@@ -488,19 +510,24 @@ class SettingsTab extends PluginSettingTab {
 
 						await this.plugin.saveSettings();
 						new Notice('Refresh token saved! Beginning to sync.');
-						window.setTimeout(
-							() =>
-								void this.plugin
-									.onload()
-									.then(
-										() =>
-											new Notice(
-												'Sync complete! Please close settings and restart Obsidian to see the changes properly sync.',
-												0,
-											),
-									),
-							1_000,
-						);
+						this.plugin.initSync();
+						return;
+					},
+				},
+			},
+			{
+				name: 'Hidden folders to sync',
+				desc: 'Comma-separated dot-folders that Obsidian ignores, e.g. ".claude, notes/.assets". Changes are detected on each push.',
+				control: {
+					type: 'text',
+					key: 'syncedHiddenFolders',
+					placeholder: '.claude',
+					validate: (value: string) => {
+						const { configDir } = this.app.vault;
+						for (const folder of parseFolderList(value)) {
+							const error = validateHiddenFolder(folder, configDir);
+							if (error) return error;
+						}
 						return;
 					},
 				},

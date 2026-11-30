@@ -21,7 +21,7 @@ export class ConfirmResetModal extends Modal {
 			'Are you sure you want to reset the data from Google Drive?',
 		);
 		this.setContent(
-			"You'll loose all the local changes to your data and load only the information on your google drive. This step is irreversible.",
+			"You'll loose all the local changes to your notes and load only the information on your google drive. Settings, plugins and hidden folders are not reset. This step is irreversible.",
 		);
 		new Setting(this.contentEl)
 			.addButton((btn) =>

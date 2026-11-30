@@ -66,6 +66,7 @@ const createPlugin = () => {
 			changesToken: 'changes',
 			driveIdToPath: {} as Record<string, string>,
 			operations: {} as Record<string, 'create' | 'delete' | 'modify'>,
+			hiddenFileMtimes: {} as Record<string, number>,
 		},
 		drive: {
 			searchFiles: vi.fn(
@@ -106,6 +107,71 @@ describe('pull', () => {
 		await expect(pull(plugin as never, true)).resolves.toBe(false);
 
 		expect(plugin.abortSync).toHaveBeenCalledOnce();
+	});
+
+	it('does not mark synced hidden-folder files as deleted locally', async () => {
+		const plugin = createPlugin();
+		plugin.settings.driveIdToPath = {
+			'hidden-id': '.claude/settings.json',
+			'nested-id': 'notes/.assets/img.png',
+		};
+
+		await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+		expect(plugin.settings.operations).toEqual({});
+	});
+
+	describe('hidden-folder files changed on Drive', () => {
+		const path = '.claude/notes.md';
+		const setup = (localMtime: number, syncedMtime?: number) => {
+			const plugin = createPlugin();
+			plugin.settings.driveIdToPath = { 'hidden-id': path };
+			if (syncedMtime !== undefined) {
+				plugin.settings.hiddenFileMtimes[path] = syncedMtime;
+			}
+			plugin.drive.searchFiles.mockResolvedValueOnce([
+				{
+					id: 'hidden-id',
+					mimeType: 'text/markdown',
+					modifiedTime: '2026-01-01T00:00:00.000Z',
+					properties: { path },
+				},
+			]);
+			plugin.drive.getFile.mockReturnValue({
+				arrayBuffer: async () => new ArrayBuffer(1),
+			});
+			plugin.app.vault.adapter.exists.mockResolvedValue(true);
+			plugin.app.vault.adapter.stat.mockResolvedValue({
+				type: 'file',
+				mtime: localMtime,
+			} as never);
+			return plugin;
+		};
+
+		it('keeps an unpushed local edit (local wins)', async () => {
+			const plugin = setup(200, 100);
+
+			await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+			expect(plugin.upsertFile).not.toHaveBeenCalled();
+		});
+
+		it('keeps a local file that was never synced on this device', async () => {
+			const plugin = setup(200);
+
+			await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+			expect(plugin.upsertFile).not.toHaveBeenCalled();
+		});
+
+		it('downloads when the local copy is unchanged and records its mtime', async () => {
+			const plugin = setup(100, 100);
+
+			await expect(pull(plugin as never, true)).resolves.toBe(true);
+
+			expect(plugin.upsertFile).toHaveBeenCalledOnce();
+			expect(plugin.settings.hiddenFileMtimes[path]).toBe(100);
+		});
 	});
 
 	it('reconciles creates, deletes, and renames made while Obsidian was closed', async () => {

@@ -56,6 +56,50 @@ const toDriveResponse = (response: RequestUrlResponse): DriveResponse => ({
 	text: async () => response.text,
 });
 
+const MAX_RETRIES = 4;
+const RATE_LIMIT_REASONS = ['rateLimitExceeded', 'userRateLimitExceeded'];
+
+export const sleep = (ms: number) =>
+	new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+// Exponential backoff with jitter, as recommended by the Drive API docs.
+const backoffDelay = (attempt: number) =>
+	2 ** attempt * 1000 + Math.random() * 1000;
+
+const retryAfterMs = (response: RequestUrlResponse) => {
+	const header = Object.entries(response.headers ?? {}).find(
+		([key]) => key.toLowerCase() === 'retry-after',
+	)?.[1];
+	const seconds = Number(header);
+	return header && Number.isFinite(seconds) ? seconds * 1000 : undefined;
+};
+
+const isRetryable = (response: RequestUrlResponse) => {
+	if (response.status === 429 || response.status >= 500) return true;
+	if (response.status !== 403) return false;
+	// Drive also reports rate limits as 403; other 403s (permissions) are permanent.
+	try {
+		const { error } = JSON.parse(response.text) as {
+			error?: { errors?: { reason?: string }[] };
+		};
+		return !!error?.errors?.some(({ reason }) =>
+			RATE_LIMIT_REASONS.includes(reason ?? ''),
+		);
+	} catch {
+		return false;
+	}
+};
+
+let pendingRefresh: Promise<unknown> | undefined;
+
+// Parallel requests (batchAsync runs 10 at a time) would otherwise each hit the token endpoint.
+const refreshOnce = (t: ObsidianGoogleDrive) => {
+	pendingRefresh ??= refreshAccessToken(t).finally(() => {
+		pendingRefresh = undefined;
+	});
+	return pendingRefresh;
+};
+
 export const getDriveAgent = (t: ObsidianGoogleDrive) => {
 	const send = (
 		method: string,
@@ -63,36 +107,65 @@ export const getDriveAgent = (t: ObsidianGoogleDrive) => {
 		options: RequestOptions = {},
 	) => {
 		const response = (async () => {
-			if (
-				t.accessToken.token &&
-				t.accessToken.expiresAt - Date.now() < 60_000
-			) {
-				await refreshAccessToken(t);
-			}
-
 			const { body, contentType } = await serializeBody(options);
-			const headers = { ...options.headers };
-			if (t.accessToken.token) {
-				headers.Authorization = `Bearer ${t.accessToken.token}`;
+
+			for (let attempt = 0; ; attempt++) {
+				const needsToken =
+					!t.accessToken.token ||
+					t.accessToken.expiresAt - Date.now() < 60_000;
+				if (needsToken && t.settings.refreshToken) {
+					await refreshOnce(t);
+				}
+
+				const headers = { ...options.headers };
+				if (t.accessToken.token) {
+					headers.Authorization = `Bearer ${t.accessToken.token}`;
+				}
+
+				let result: RequestUrlResponse;
+				try {
+					result = await requestUrl({
+						url: new URL(path, 'https://www.googleapis.com/').toString(),
+						method,
+						headers,
+						body,
+						contentType,
+						throw: false,
+					});
+				} catch (error) {
+					// A POST that died in flight may already have created the file on
+					// Drive, so only idempotent methods are retried on network errors.
+					if (method !== 'POST' && attempt < MAX_RETRIES) {
+						await sleep(backoffDelay(attempt));
+						continue;
+					}
+					throw error;
+				}
+
+				if (result.status >= 200 && result.status < 300) {
+					return toDriveResponse(result);
+				}
+
+				// Access token revoked or expired early: refresh and retry once.
+				if (result.status === 401 && attempt === 0 && t.settings.refreshToken) {
+					t.accessToken = { token: '', expiresAt: 0 };
+					continue;
+				}
+
+				if (attempt < MAX_RETRIES && isRetryable(result)) {
+					console.warn(
+						`Google Drive ${method} ${path} returned HTTP ${result.status}, retrying (attempt ${attempt + 1}/${MAX_RETRIES})`,
+					);
+					await sleep(retryAfterMs(result) ?? backoffDelay(attempt));
+					continue;
+				}
+
+				throw new DriveError(
+					`Google Drive API error: ${result.status}`,
+					'httpRequest',
+					{ httpStatus: result.status },
+				);
 			}
-
-			const result = await requestUrl({
-				url: new URL(path, 'https://www.googleapis.com/').toString(),
-				method,
-				headers,
-				body,
-				contentType,
-				throw: false,
-			});
-
-		if (result.status < 200 || result.status >= 300) {
-			throw new DriveError(
-				`Google Drive API error: ${result.status}`,
-				'httpRequest',
-				{ httpStatus: result.status },
-			);
-		}
-			return toDriveResponse(result);
 		})();
 
 		return {
@@ -113,6 +186,14 @@ export const getDriveAgent = (t: ObsidianGoogleDrive) => {
 		delete: (path: string, options?: RequestOptions) =>
 			send('DELETE', path, options),
 	};
+};
+
+const isInvalidGrant = (body: string) => {
+	try {
+		return (JSON.parse(body) as { error?: string }).error === 'invalid_grant';
+	} catch {
+		return false;
+	}
 };
 
 export const refreshAccessToken = async (
@@ -139,7 +220,9 @@ export const refreshAccessToken = async (
 				`Refresh token rejected (HTTP ${response.status}): ${response.text}`,
 			);
 			new Notice(
-				'Your refresh token was rejected. Please add a new refresh token and try again.',
+				isInvalidGrant(response.text)
+					? 'Google expired or revoked your refresh token. If your OAuth consent screen is still in "Testing" mode, Google expires tokens after 7 days: publish the app to "In production" in Google Cloud Console, then log in again.'
+					: 'Your refresh token was rejected. Please add a new refresh token and try again.',
 				0,
 			);
 			return;

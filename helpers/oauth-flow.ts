@@ -14,7 +14,39 @@ export interface OAuthTokens {
 	scope: string;
 }
 
-export const getAuthorizationUrl = (clientId: string): string => {
+export interface OAuthResult {
+	code: string;
+	codeVerifier: string;
+}
+
+const base64Url = (bytes: Uint8Array) =>
+	btoa(String.fromCharCode(...bytes))
+		.replaceAll('+', '-')
+		.replaceAll('/', '_')
+		.replace(/=+$/, '');
+
+const randomString = () => base64Url(crypto.getRandomValues(new Uint8Array(32)));
+
+const codeChallengeFor = async (verifier: string) =>
+	base64Url(
+		new Uint8Array(
+			await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)),
+		),
+	);
+
+const escapeHtml = (value: string) =>
+	value
+		.replaceAll('&', '&amp;')
+		.replaceAll('<', '&lt;')
+		.replaceAll('>', '&gt;')
+		.replaceAll('"', '&quot;')
+		.replaceAll("'", '&#39;');
+
+export const getAuthorizationUrl = (
+	clientId: string,
+	state: string,
+	codeChallenge: string,
+): string => {
 	const params = new URLSearchParams({
 		client_id: clientId,
 		redirect_uri: REDIRECT_URI,
@@ -22,6 +54,10 @@ export const getAuthorizationUrl = (clientId: string): string => {
 		scope: SCOPES.join(' '),
 		access_type: 'offline',
 		prompt: 'consent',
+		// state guards against forged callbacks; PKCE binds the code to this login attempt.
+		state,
+		code_challenge: codeChallenge,
+		code_challenge_method: 'S256',
 	});
 
 	return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -31,6 +67,7 @@ export const exchangeCodeForTokens = async (
 	clientId: string,
 	clientSecret: string,
 	code: string,
+	codeVerifier: string,
 ): Promise<OAuthTokens | null> => {
 	try {
 		const response = await requestUrl({
@@ -43,6 +80,7 @@ export const exchangeCodeForTokens = async (
 				code,
 				grant_type: 'authorization_code',
 				redirect_uri: REDIRECT_URI,
+				code_verifier: codeVerifier,
 			}).toString(),
 			throw: false,
 		});
@@ -61,9 +99,13 @@ export const exchangeCodeForTokens = async (
 	}
 };
 
-export const startOAuthFlow = (
+export const startOAuthFlow = async (
 	clientId: string,
-): Promise<string> => {
+): Promise<OAuthResult> => {
+	const state = randomString();
+	const codeVerifier = randomString();
+	const codeChallenge = await codeChallengeFor(codeVerifier);
+
 	return new Promise((resolve, reject) => {
 		let server: http.Server | null = null;
 		let timeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -84,6 +126,13 @@ export const startOAuthFlow = (
 			const code = url.searchParams.get('code');
 			const error = url.searchParams.get('error');
 
+			if ((code || error) && url.searchParams.get('state') !== state) {
+				// Not our callback (stale tab or forged request): ignore and keep waiting.
+				res.writeHead(400, { 'Content-Type': 'text/plain' });
+				res.end('Invalid state');
+				return;
+			}
+
 			if (error) {
 				res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
 				res.end(`
@@ -91,7 +140,7 @@ export const startOAuthFlow = (
 					<head><title>OAuth Error</title></head>
 					<body style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 400px; margin: 50px auto; text-align: center;">
 						<h2>Authorization Failed</h2>
-						<p>Error: ${error}</p>
+						<p>Error: ${escapeHtml(error)}</p>
 						<p>You can close this window and try again.</p>
 					</body>
 					</html>
@@ -114,7 +163,7 @@ export const startOAuthFlow = (
 					</html>
 				`);
 				cleanup();
-				resolve(code);
+				resolve({ code, codeVerifier });
 				return;
 			}
 
@@ -123,7 +172,7 @@ export const startOAuthFlow = (
 		});
 
 		server.listen(REDIRECT_PORT, '127.0.0.1', () => {
-			const authUrl = getAuthorizationUrl(clientId);
+			const authUrl = getAuthorizationUrl(clientId, state, codeChallenge);
 			window.open(authUrl, '_blank');
 		});
 

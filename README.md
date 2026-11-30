@@ -40,6 +40,15 @@ Obsidian plugin for syncing vault to Google Drive.
 3. Add **ALL Google accounts** you want to use with this plugin
 4. Save
 
+### Step 4b: Publish the App (avoid re-login every 7 days)
+
+While the consent screen is in **"Testing"** status, Google expires refresh tokens after **7 days**, so you would have to log in again every week.
+
+1. Go to **APIs & Services > OAuth consent screen > Audience**
+2. Click **"Publish app"** and confirm (status becomes **"In production"**)
+3. You don't need to submit for verification for personal use. When logging in, Google shows *"Google hasn't verified this app"*: click **Advanced → Go to (app name)**
+4. If you already logged in while in Testing mode, **log in again** after publishing: old tokens keep their 7-day expiry
+
 ### Step 5: Create OAuth Client ID
 
 1. Go to **APIs & Services > Credentials**
@@ -68,8 +77,12 @@ Obsidian plugin for syncing vault to Google Drive.
 
 ### Maintenance commands
 
-- **Reset local vault to Google Drive**: Overwrites your entire local vault with whatever is on Google Drive. **This is destructive** — all local-only changes will be lost. Use when your local vault is corrupted or you want to start fresh.
+- **Reset local vault to Google Drive**: Overwrites your entire local vault with whatever is on Google Drive. **This is destructive** — all local-only changes will be lost. Use when your local vault is corrupted or you want to start fresh. Only notes are reset: the config folder (`.obsidian`) and synced hidden folders are left untouched.
 - **Fix Drive paths**: Rebuilds the internal mapping between Google Drive file IDs and local file paths. Use when sync reports errors about missing files or paths after a failed sync or manual file moves. Requires plugin restart after running.
+
+### Hidden folders
+
+Obsidian does not index dot-folders (e.g. `.claude`), so they are not synced by default. Add them to **Settings → Hidden folders to sync** as a comma-separated list (e.g. `.claude, notes/.assets`). Their changes are detected by modification time on each push, and they sync both ways like config files. If a file changed both locally and on Drive since its last sync, the **local copy wins** and overwrites Drive on the next push. Avoid large folders such as `.git`.
 
 ## New devices
 
@@ -98,6 +111,10 @@ To sync from a new device, create a vault with the **same name** as on Google Dr
 
 - Make sure you added your email as a test user in OAuth consent screen
 - Make sure you're using the correct Google account
+
+### Asked to Log In Again After ~7 Days
+
+Your OAuth consent screen is still in "Testing" status. Publish it (see Step 4b) and log in again.
 
 ### Sync Not Working
 
