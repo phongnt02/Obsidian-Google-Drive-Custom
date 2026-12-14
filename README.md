@@ -68,8 +68,12 @@ Obsidian plugin for syncing vault to Google Drive.
 
 ### Maintenance commands
 
-- **Reset local vault to Google Drive**: Overwrites your entire local vault with whatever is on Google Drive. **This is destructive** — all local-only changes will be lost. Use when your local vault is corrupted or you want to start fresh.
+- **Reset local vault to Google Drive**: Overwrites your entire local vault with whatever is on Google Drive. **This is destructive** — all local-only changes will be lost. Use when your local vault is corrupted or you want to start fresh. Only notes are reset: the config folder (`.obsidian`) and synced hidden folders are left untouched.
 - **Fix Drive paths**: Rebuilds the internal mapping between Google Drive file IDs and local file paths. Use when sync reports errors about missing files or paths after a failed sync or manual file moves. Requires plugin restart after running.
+
+### Hidden folders
+
+Obsidian does not index dot-folders (e.g. `.claude`), so they are not synced by default. Add them to **Settings → Hidden folders to sync** as a comma-separated list (e.g. `.claude, notes/.assets`). Their changes are detected by modification time on each push, and they sync both ways like config files. If a file changed both locally and on Drive since its last sync, the **local copy wins** and overwrites Drive on the next push. Avoid large folders such as `.git`.
 
 ## New devices
 

@@ -8,6 +8,7 @@ import {
 	getSyncMessage,
 	unSplitPath,
 } from '../drive/client';
+import { isHiddenPath, isSyncedHiddenPath } from '../drive/utils';
 import { DriveError } from '../drive/types';
 import { refreshAccessToken } from '../drive/requests';
 
@@ -21,6 +22,14 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 	try {
 		const { vault } = t.app;
 		const adapter = vault.adapter;
+
+		// Paths outside Obsidian's vault index (config dir, dot-folders) never show
+		// up in getAllLoadedFiles(), so comparing them against it would wrongly
+		// mark them as deleted locally.
+		const isAdapterOnlyPath = (path: string) =>
+			path === vault.configDir ||
+			path.startsWith(vault.configDir + '/') ||
+			isHiddenPath(path);
 
 		if (!t.accessToken.token) {
 			if (!(await refreshAccessToken(t))) {
@@ -45,9 +54,7 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 
 		const cloudSet = new Set(
 			Object.values(t.settings.driveIdToPath).filter(
-				(path) =>
-					!path.startsWith(vault.configDir + '/') &&
-					path !== vault.configDir,
+				(path) => !isAdapterOnlyPath(path),
 			),
 		);
 
@@ -65,12 +72,7 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 		});
 
 		for (const path in t.settings.operations) {
-			if (
-				path === vault.configDir ||
-				path.startsWith(vault.configDir + '/')
-			) {
-				continue;
-			}
+			if (isAdapterOnlyPath(path)) continue;
 
 			const operation = t.settings.operations[path];
 			const existsLocally = localSet.has(path);
@@ -206,6 +208,9 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 							) {
 								return;
 							}
+							if (isAdapterOnlyPath(folder)) {
+								return adapter.mkdir(folder);
+							}
 							return t.createFolder(folder);
 						}),
 					);
@@ -237,6 +242,18 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 						return;
 					}
 
+					const isSyncedHidden = isSyncedHiddenPath(path, vault.configDir);
+					if (localFile && isSyncedHidden) {
+						const syncedMtime = t.settings.hiddenFileMtimes[path];
+						const localMtime = (await adapter.stat(path))?.mtime || 0;
+						// Local wins on conflict: hidden files have no operations, so an
+						// unpushed local edit is only visible through its mtime. The next
+						// push uploads it over the remote copy.
+						if (syncedMtime === undefined || localMtime > syncedMtime) {
+							return;
+						}
+					}
+
 					const content = await t.drive
 						.getFile(file.id)
 						.arrayBuffer();
@@ -253,7 +270,11 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 						);
 					}
 
-					return t.upsertFile(path, content, file.modifiedTime);
+					await t.upsertFile(path, content, file.modifiedTime);
+					if (isSyncedHidden) {
+						const stat = await adapter.stat(path);
+						if (stat) t.settings.hiddenFileMtimes[path] = stat.mtime;
+					}
 				}),
 			);
 		};
@@ -277,6 +298,10 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 				path: string;
 				type: 'file' | 'folder';
 			}[];
+
+			Object.values(removedPaths).forEach((path) => {
+				if (path) delete t.settings.hiddenFileMtimes[path];
+			});
 
 			const trashMethod = (
 				vault as unknown as {

@@ -1,5 +1,3 @@
-import { Platform } from 'obsidian';
-
 export interface PluginSettings {
 	refreshToken: string;
 	clientId: string;
@@ -10,6 +8,10 @@ export interface PluginSettings {
 	rootFolderId: string;
 	lastSyncedAt: number;
 	changesToken: string;
+	/** Comma-separated vault-relative dot-folders (e.g. ".claude") that Obsidian doesn't index. */
+	syncedHiddenFolders: string;
+	/** Local mtime of each hidden-folder file at its last upload/download, used to detect local edits. */
+	hiddenFileMtimes: Record<string, number>;
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -22,4 +24,6 @@ export const DEFAULT_SETTINGS: PluginSettings = {
 	rootFolderId: '',
 	lastSyncedAt: 0,
 	changesToken: '',
+	syncedHiddenFolders: '',
+	hiddenFileMtimes: {},
 };

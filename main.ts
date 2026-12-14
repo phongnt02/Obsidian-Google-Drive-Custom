@@ -1,4 +1,5 @@
-﻿import { checkConnection, getDriveClient } from './helpers/drive/client';
+﻿import { checkConnection, getDriveClient, parseFolderList } from './helpers/drive/client';
+import { validateHiddenFolder } from './helpers/drive/utils';
 import { refreshAccessToken } from './helpers/drive/requests';
 import { pull } from './helpers/sync/pull';
 import { push } from './helpers/sync/push';
@@ -326,7 +327,7 @@ class SettingsTab extends PluginSettingTab {
 						const stepEl = content.createDiv({
 							cls: 'ogd-setup-step',
 						});
-						stepEl.createEl('h4', { text: step.title });
+						stepEl.createDiv({ cls: 'ogd-setup-step-title', text: step.title });
 						const listEl = stepEl.createEl('ul');
 						step.items.forEach((item) => {
 							listEl.createEl('li', { text: item });
@@ -501,6 +502,23 @@ class SettingsTab extends PluginSettingTab {
 									),
 							1_000,
 						);
+						return;
+					},
+				},
+			},
+			{
+				name: 'Hidden folders to sync',
+				desc: 'Comma-separated dot-folders that Obsidian ignores, e.g. ".claude, notes/.assets". Changes are detected on each push.',
+				control: {
+					type: 'text',
+					key: 'syncedHiddenFolders',
+					placeholder: '.claude',
+					validate: (value: string) => {
+						const { configDir } = this.app.vault;
+						for (const folder of parseFolderList(value)) {
+							const error = validateHiddenFolder(folder, configDir);
+							if (error) return error;
+						}
 						return;
 					},
 				},

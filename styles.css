@@ -66,8 +66,9 @@
 	margin-top: 8px;
 }
 
-.ogd-setup-step h4 {
-	margin-bottom: 4px;
+.ogd-setup-step-title {
+	font-weight: bold;
+	margin: 12px 0 4px;
 }
 
 .ogd-setup-step ul {
