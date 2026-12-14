@@ -78,6 +78,7 @@ const createPlugin = () => {
 			deleteFilesMinimumOperations: vi.fn(async () => undefined),
 			getFile: vi.fn(),
 		},
+		downloadedPaths: new Set<string>(),
 		abortSync: vi.fn(),
 		endSync: vi.fn(async () => true),
 		createFolder: vi.fn(),

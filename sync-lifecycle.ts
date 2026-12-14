@@ -31,7 +31,11 @@ export const endSync = async (
 ) => {
 	const syncedAt = Date.now();
 	if (retainConfigChanges) {
-		const configFilesToSync = await t.drive.getConfigFilesToSync(false);
+		// A downloaded file carries Drive's modifiedTime, which is newer than
+		// lastSyncedAt, so it would look like a local edit and be pushed back.
+		const configFilesToSync = (
+			await t.drive.getConfigFilesToSync(false)
+		).filter((file) => !t.downloadedPaths.has(file));
 
 		await Promise.all(
 			configFilesToSync.map(async (file) =>
@@ -55,6 +59,7 @@ export const endSync = async (
 	t.settings.lastSyncedAt = syncedAt;
 	t.settings.changesToken = changesToken;
 	await t.saveSettings();
+	t.downloadedPaths.clear();
 	t.ribbonIcon.removeClass('spin');
 	t.syncing = false;
 	syncNotice?.hide();
@@ -63,6 +68,7 @@ export const endSync = async (
 };
 
 export const abortSync = (t: ObsidianGoogleDrive, syncNotice?: Notice) => {
+	t.downloadedPaths.clear();
 	t.ribbonIcon.removeClass('spin');
 	t.syncing = false;
 	syncNotice?.hide();

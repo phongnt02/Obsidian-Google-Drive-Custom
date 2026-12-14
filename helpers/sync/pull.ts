@@ -271,6 +271,7 @@ export const pull = async (t: ObsidianGoogleDrive, silenceNotices = false) => {
 					}
 
 					await t.upsertFile(path, content, file.modifiedTime);
+					t.downloadedPaths.add(path);
 					if (isSyncedHidden) {
 						const stat = await adapter.stat(path);
 						if (stat) t.settings.hiddenFileMtimes[path] = stat.mtime;

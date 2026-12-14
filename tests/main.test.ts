@@ -63,6 +63,7 @@ const createPlugin = () =>
 			},
 		},
 		syncing: true,
+		downloadedPaths: new Set<string>(),
 	}) as ObsidianGoogleDrive;
 
 describe('ObsidianGoogleDrive operation tracking', () => {
@@ -137,6 +138,28 @@ describe('ObsidianGoogleDrive sync lifecycle', () => {
 		expect(plugin.settings.changesToken).toBe('new-token');
 		expect(plugin.saveSettings).toHaveBeenCalledOnce();
 		expect(plugin.syncing).toBe(false);
+	});
+
+	it('keeps local config edits pending but not files just downloaded by the pull', async () => {
+		vi.spyOn(Date, 'now').mockReturnValue(5000);
+		const plugin = createPlugin();
+		plugin.drive.getConfigFilesToSync = vi.fn(async () => [
+			'cfg/app.json',
+			'cfg/plugins/x/main.js',
+		]);
+		plugin.downloadedPaths.add('cfg/plugins/x/main.js');
+		const { adapter } = plugin.app.vault;
+		adapter.readBinary = vi.fn(async () => new ArrayBuffer(0));
+
+		await expect(plugin.endSync()).resolves.toBe(true);
+
+		expect(adapter.writeBinary).toHaveBeenCalledTimes(1);
+		expect(adapter.writeBinary).toHaveBeenCalledWith(
+			'cfg/app.json',
+			expect.anything(),
+			{ mtime: 5000 },
+		);
+		expect(plugin.downloadedPaths.size).toBe(0);
 	});
 
 	it('leaves the previous checkpoint intact when fetching one fails', async () => {

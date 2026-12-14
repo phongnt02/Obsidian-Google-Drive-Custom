@@ -42,6 +42,8 @@ export default class ObsidianGoogleDrive extends Plugin {
 	drive = getDriveClient(this);
 	ribbonIcon!: HTMLElement;
 	syncing!: boolean;
+	/** Files written by the current pull; endSync must not mistake them for local edits. */
+	downloadedPaths = new Set<string>();
 	autoPushTimer?: number;
 
 	async onload() {
